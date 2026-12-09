@@ -65,7 +65,7 @@ jobs:
           LOGGING_MODE: debug
           LOGGER_NAME: planner-api
         run: |
-          uv sync --frozen
+          uv sync --frozen --all-groups
           uv run pytest; EXIT_CODE=$?
           if [ $EXIT_CODE -ne 0 ] && [ $EXIT_CODE -ne 5 ]; then
             exit $EXIT_CODE
