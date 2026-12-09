@@ -11,8 +11,6 @@ permissions:
   contents: read
   packages: write
 
-environment: deploy
-
 
 env:
   REGISTRY: ghcr.io
@@ -23,8 +21,8 @@ jobs:
   # Job 1: CI (의존성 설치 및 PostgreSQL 연동 테스트)
   # =================================================================
   test:
+    environment: deploy
     runs-on: ubuntu-latest
-
     services:
       postgres:
         image: postgres:16-alpine
@@ -79,6 +77,7 @@ jobs:
   # =================================================================
   build-and-deploy:
     needs: test
+    environment: deploy
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
