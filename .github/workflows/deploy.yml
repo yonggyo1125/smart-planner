@@ -1,0 +1,128 @@
+name: Smart Planner CI/CD
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["*"]
+
+# GHCR 이미지 푸시를 위한 토큰 권한 부여
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/smart-planner
+
+jobs:
+  # =================================================================
+  # Job 1: CI (의존성 설치 및 PostgreSQL 연동 테스트)
+  # =================================================================
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: test_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d test_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: 1. 소스 코드 체크아웃
+        uses: actions/checkout@v4
+
+      - name: 2. uv 설치 및 캐시 활성화
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: 3. Python 3.13 런타임 설정
+        run: uv python install 3.13
+
+      - name: 4. 가상환경 동기화 및 Pytest 테스트 수행
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          REASONING_EFFORT: ${{ secrets.REASONING_EFFORT }}
+          EMBEDDING_MODEL: ${{ secrets.EMBEDDING_MODEL }}
+          DATABASE_URL: "postgresql+psycopg://postgres:testpassword@localhost:5432/test_db"
+          REMOTE_MCP_SSE_URL: ${{ secrets.REMOTE_MCP_SSE_URL }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL }}
+          LOGGING_MODE: debug
+          LOGGER_NAME: planner-api
+        run: |
+          uv sync --frozen
+          uv run pytest; EXIT_CODE=$?
+          if [ $EXIT_CODE -ne 0 ] && [ $EXIT_CODE -ne 5 ]; then
+            exit $EXIT_CODE
+          fi
+
+  # =================================================================
+  # Job 2: CD (GHCR 빌드/푸시 및 AWS EC2 원격 배포)
+  # =================================================================
+  build-and-deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. 소스 코드 체크아웃
+        uses: actions/checkout@v4
+
+      - name: 2. Docker Buildx 설정 (멀티 플랫폼 캐싱 빌더)
+        uses: docker/setup-buildx-action@v3
+
+      - name: 3. GitHub Container Registry(GHCR) 로그인
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 4. 도커 메타데이터 설정
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=
+
+      - name: 5. Docker 이미지 빌드 및 GHCR 푸시
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 6. AWS EC2 원격 SSH 접속 및 컨테이너 재배포
+        uses: appleboy/ssh-action@v1.1.0
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USERNAME }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          port: 22
+          script: |
+            set -e
+            cd /home/ubuntu/app
+            sudo docker compose pull api
+            sudo docker compose up -d api
+            sudo docker image prune -f
