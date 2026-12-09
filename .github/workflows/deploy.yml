@@ -10,8 +10,9 @@ on:
 permissions:
   contents: read
   packages: write
-  
+
 environment: deploy
+
 
 env:
   REGISTRY: ghcr.io
